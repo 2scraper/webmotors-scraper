@@ -22,6 +22,155 @@ Cars and motorcycles, any search the site builds: a state or a city, a make
 and model, a price or year range — pass the site's own address with `--url`
 and the site's own API reads the filters out of it.
 
+## Example output
+
+A dealer's search row from `sample_output.json`:
+
+```json
+{
+  "source": "webmotors.com.br",
+  "scraped_at": "2026-09-28T09:36:37.696484+00:00",
+  "url": "https://www.webmotors.com.br/comprar/volkswagen/gol/10-12v-mpi-totalflex-4p-manual/4-portas/2022-2023/69474521",
+  "sku": "69474521",
+  "title": "VOLKSWAGEN GOL 1.0 12V MPI TOTALFLEX 4P MANUAL",
+  "price": 58700.0,
+  "currency": "BRL",
+  "vehicle": "car",
+  "condition": "used",
+  "make": "VOLKSWAGEN",
+  "model": "GOL",
+  "version": "1.0 12V MPI TOTALFLEX 4P MANUAL",
+  "year_fabrication": 2022,
+  "year_model": 2023,
+  "odometer_km": 69583,
+  "transmission": "Manual",
+  "body_type": "Hatchback",
+  "color": "Branco",
+  "doors": 4,
+  "engine_litres": 1.0,
+  "engine_cc": null,
+  "horsepower_cv": 84,
+  "traction": "Dianteira",
+  "armored": false,
+  "attributes": [
+    "Aceita troca",
+    "IPVA pago"
+  ],
+  "fipe_pct": 107,
+  "good_deal": false,
+  "photo_count": 8,
+  "image_url": "https://image.webmotors.com.br/_fotos/anunciousados/gigante/2026/202605/20260515/volkswagen-gol-1.0-12v-mpi-totalflex-4p-manual-wmimagem02350470939.jpg",
+  "auction": false,
+  "seller_id": "3962585",
+  "seller_type": "dealer",
+  "seller_kind": "Concessionária",
+  "seller_name": "Seminovos Movida São Bernardo do Campo",
+  "city": "São Bernardo do Campo",
+  "state": "SP",
+  "page": 1,
+  "position": 4,
+  "mode": "search",
+  "sort": "relevance",
+  "data_source": "api-search"
+}
+```
+
+Full sample: [sample_output.json](sample_output.json) · 12 search rows, 41 columns, and [sample_output_ad.json](sample_output_ad.json) · 3 advert rows, 50 columns, collected 2026-09-28 (`--make volkswagen --model gol`, through a residential exit). A private seller's row has `seller_name` set to `null`; see [Private sellers are people](#6-private-sellers-are-people).
+
+## Requirements and access
+
+| | |
+|---|---|
+| Runtime | Python 3.9 or newer (the offline suite runs on 3.9 and 3.12 in CI); Playwright with its Chromium (primary); pyppeteer or Selenium as alternatives — one engine per virtualenv |
+| Coverage | webmotors.com.br (Brazil, prices in BRL): car and motorcycle searches — any search the site builds, passed with `--url` — and individual adverts (`--mode ad`) with the FIPE value and the site's market-price range. The site serves about 10,000 results per search. See [Coverage and limitations](#coverage-and-limitations) |
+| Required for the documented scenario | **A residential exit**: your own home connection, a 2Captcha residential proxy in `WEBMOTORS_PROXY`, or the Scraping Browser API. Every datacentre client got a CloudFront 403 (2026-09-28, and again from a Hetzner server on 2026-12-02) |
+| On a rotating residential proxy | CloudFront accepts only some exits: a `-region-br` login was served 5 of 12 times, a `-region-us` login 9 of 12 (2026-09-28), so the engines retry a refused page three times from a fresh browser. A run through a proxy stops at `--proxy-budget-mb` (10 MB by default) |
+| Optional: 2Captcha Scraping Browser API | `--cdp-endpoint` (`WEBMOTORS_CDP_ENDPOINT`): a remote browser on a residential exit, nothing to install; served on every attempt measured. One live connection per profile, so no `--concurrency` through it |
+| Optional: 2Captcha Scraper API | `scraper_api_client.py`: no local browser; its own exits were refused, so it works here only with `--cdp-url` (a Scraping Browser session), measured at $0.0005 a page |
+| Optional: fingerprint | `--fingerprint` — not needed here: the engines' own identity was served |
+| Captcha solving | Buys nothing on this site. No client this repo drives was shown PerimeterX's Press & Hold challenge once the engines send a plain Chrome identity, and this repo does not implement solving it |
+| Measured | 2026-09-28, all engines live through a residential proxy and the Scraping Browser; the weekly canary through `WEBMOTORS_PROXY`, last green 2026-11-30; a datacentre refusal on 2026-12-02 at commit `a499b11`. See [Verification](#verification) |
+
+## Quick start
+
+```bash
+git clone https://github.com/2scraper/webmotors-scraper
+cd webmotors-scraper
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt -r requirements-playwright.txt
+.venv/bin/playwright install chromium
+cp .env.example .env      # then put your residential proxy in WEBMOTORS_PROXY
+
+.venv/bin/python playwright_scraper.py --make volkswagen --model gol --pages 1
+```
+
+From your own home connection, leave `WEBMOTORS_PROXY` empty. One page is
+47 listings.
+
+It writes three files to the current directory (`--out` names them):
+
+* `webmotors_rows.json` and `webmotors_rows.csv` — one row per listing;
+* `webmotors_rows.meta.json` — status, pages, the site's own total, whether
+  its cap bit, the ordering and the currency.
+
+If the run does not end with exit 0:
+
+* **exit 3, blocked** — CloudFront refused the address (a datacentre one:
+  use a residential exit) or PerimeterX refused the client; the engines have
+  already retried from a fresh browser. A misspelt make or model is exit 2,
+  not an empty result — see
+  [A misspelt model gives you MORE results](#1-a-misspelt-model-gives-you-more-results-not-none).
+* **exit 4, nothing matched** — the search matched nothing; nothing is
+  written.
+* **exit 5 or 6, not obtained or partial** — 5: the data never arrived (a
+  timeout, a dead proxy, a proxy that refused the credential or ran out of
+  balance — `stop_reason: proxy_auth_failed` / `proxy_balance_exhausted` —
+  or the proxy budget spent before any row); 6: some pages came back and a
+  later one did not, or `--proxy-budget-mb` stopped the run. See
+  [Exit codes](#exit-codes).
+
+Setup, `.env` and exit codes for the whole family:
+[How to run the 2scraper scrapers](https://2captcha.com/h/how-to-run-2scraper-open-source-scrapers).
+
+## Coverage and limitations
+
+- **About 10,000 results per search.** A run that fetches every page is
+  complete as a request and still a sample; the sidecar says
+  `capped_by_site: true`. Narrow the search to reach the rest.
+- **`--sort` decides which listings are in the file.** Under the site's
+  default ordering the first 47 cars were 31 franchise dealers and 16
+  used-car lots, no private seller; under "lowest price" 44 of 47 were
+  private sellers.
+- **The listing moves while you read it**: a row that crosses a page
+  boundary during a run is fetched twice (dropped) or not at all.
+- **Advert mode has no engine size, horsepower or traction for a car**: the
+  advert endpoint does not return them. Take them from a search run.
+- **No private seller's name, postal code or description** is written.
+- **Brazil only**: webmotors.com.br.
+
+Each of these is measured under
+[Six things about Webmotors that will look like bugs](#six-things-about-webmotors-that-will-look-like-bugs).
+
+## Examples
+
+- [How to scrape Webmotors: step-by-step guide](https://2captcha.com/h/how-to-scrape-webmotors)
+- [Webmotors scraper on 2scraper.com](https://2scraper.com/scrapers/webmotors-scraper/) — what it collects, requirements and related scrapers on one page.
+- [How to run the 2scraper scrapers: setup, proxies, exit codes and access modes](https://2captcha.com/h/how-to-run-2scraper-open-source-scrapers) — installation, `.env`, `.meta.json` for the whole family.
+
+Commands for a filtered search, sorting, motorcycles and advert mode are
+under [Run](#run).
+
+## Verification
+
+| Date, commit | Check | Conditions | Result |
+|---|---|---|---|
+| 2026-12-02, `a499b11` | Quick start install | a fresh virtualenv, Python 3.13, `requirements.txt` + `requirements-playwright.txt` (Playwright 1.65.3) | installs; every flag in the Quick start command is in `--help` |
+| 2026-12-02, `a499b11` | Quick start through a residential exit | — | not re-run in this pass: the documented scenario needs a residential exit (a paid proxy from a server) |
+| 2026-12-02, `a499b11` | The Quick start command with no proxy | a Hetzner datacentre address, no `.env` | CloudFront refused page 1 on every attempt, each from a fresh browser: **exit 3**, nothing written — the documented refusal, not an empty result |
+| 2026-12-02, `a499b11` | Offline suite | `smoke_test.py` and `.github/ci_checks.py`, core requirements only | passed |
+| 2026-09-28 | All engines, live | a residential proxy (BR and US exits) and the Scraping Browser | Playwright: search, 3 pages, and ad mode; pyppeteer: search, 3 pages; Selenium: search, 3 pages through a local forwarding proxy; Scraper API: search, 2 pages with `--cdp-url`. See [Engines](#engines) |
+| 2026-10-21 to 2026-11-30 | [Canary](https://github.com/2scraper/webmotors-scraper/actions/workflows/canary.yml), weekly | a GitHub runner through the `WEBMOTORS_PROXY` secret: a car search with ad mode, and a motorcycle search | green on 2026-11-30: 141 cars, 141 motorcycles and 3 adverts, each `complete`. On 2026-11-23 PerimeterX refused both searches (`blocked_perimeterx`); a run dispatched by hand the same day was green. From 2026-10-26 to 2026-11-16 the proxy answered HTTP 407 to the stored credential (`proxy_auth_failed`), so those runs tested nothing about the site |
+
 ## Start with the part most scrapers bury: you need a residential exit
 
 Measured 2026-09-28, and this is the whole access story:
@@ -317,9 +466,71 @@ you set (`--delay`). It sends no lead, message or proposal to anyone, logs
 into nothing, and writes no private seller's name or contact details. Check
 the site's terms and your local law before you use the data.
 
-## Guides
+## FAQ
 
-- [How to run the 2scraper scrapers: setup, proxies, exit codes and access modes](https://2captcha.com/h/how-to-run-2scraper-open-source-scrapers) — installation, `.env`, `.meta.json` for the whole family.
+### Does Webmotors have a public API?
+
+This repository does not use an official one. It reads the JSON API that
+webmotors.com.br's own search and advert pages call, from inside a real
+browser: the API reads the filters out of the site's own listing address,
+so any search the site builds can be passed with `--url`.
+
+### Is there a Webmotors scraper API?
+
+No hosted API: this is a command-line tool you run yourself, and one command
+writes the rows to JSON or CSV with a `.meta.json` file beside them that
+records whether the run completed. To run it on a schedule, put the
+[Quick start](#quick-start) command in cron or a CI job.
+
+### Is it legal to scrape webmotors.com.br?
+
+This is not legal advice. Scraping public pages is permitted in many
+jurisdictions, but webmotors.com.br's terms of use, copyright and
+data-protection law differ between countries. The
+tool reads pages the site shows every anonymous visitor, logs into nothing,
+sends no lead or message to anyone, and writes no private seller's name or
+contact details. Keep the request rate low (`--delay`) and do not collect
+personal data without a lawful basis.
+
+### Why does Webmotors block headless browsers or datacenter IPs?
+
+Two layers, measured on 2026-09-28. CloudFront refuses every datacentre
+address before the site sees the request — curl, headless and headful
+Chromium alike — so the address decides. PerimeterX then refuses headless
+Chromium's own user agent, which says `HeadlessChrome`, and a user-agent
+override that drops the matching client hints; the engines send a plain
+Chrome identity with its hints and were served. A refusal is exit 3, never
+an empty result.
+
+### How do I run the Webmotors scraper on a server?
+
+Give it a residential exit: a 2Captcha residential proxy in
+`WEBMOTORS_PROXY` (Playwright or pyppeteer; Selenium needs a proxy that
+authorises by source address), or a Scraping Browser API endpoint in
+`WEBMOTORS_CDP_ENDPOINT`. Headless is the default, so no display is needed;
+the weekly canary runs that way on a GitHub runner through a proxy. A proxy
+run stops at `--proxy-budget-mb` (10 MB by default). Branch on the exit code
+and on `status` in the `.meta.json`.
+
+### What fields does the scraper return?
+
+A search row has 41 columns, an advert row 50, both starting with `source`,
+`scraped_at`, `url`, `sku`, `title`, `price` and `currency`. A search row
+adds make, model, version, both years, `odometer_km`, transmission, body,
+colour, doors, engine, horsepower, `attributes` (the seller's ticked
+facts), `fipe_pct` (the price against the FIPE table), `good_deal`, seller
+type and kind, city and state; an advert adds fuel, optionals, the FIPE code
+and value and the site's market-price range. See
+[Example output](#example-output).
+
+### How often does it break when webmotors.com.br changes?
+
+A weekly canary runs a car search, a motorcycle search and ad mode through a
+residential proxy. It was green on 2026-11-30; on 2026-11-23 PerimeterX
+refused the scheduled run and a run by hand the same day was green; from
+2026-10-26 to 2026-11-16 it was red because the stored proxy credential was
+refused, not because of the site. Fixes are recorded in
+[CHANGELOG.md](CHANGELOG.md).
 
 ## Related scrapers
 
